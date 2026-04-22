@@ -42,7 +42,6 @@ function stripNullBytes(s: string): string {
 }
 
 export { resolveAgentIdFromSessionKey };
-
 export function resolveSessionAgentIds(params: {
   sessionKey?: string;
   config?: OpenClawConfig;
@@ -86,6 +85,23 @@ export function resolveAgentSkillsFilter(
   agentId: string,
 ): string[] | undefined {
   return resolveEffectiveAgentSkillFilter(cfg, agentId);
+}
+
+export function resolveLocalFirstConfig(
+  cfg: OpenClawConfig | undefined,
+  agentId?: string,
+): NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["localFirst"] | undefined {
+  const defaults = cfg?.agents?.defaults?.localFirst;
+  const agentEntry = agentId ? resolveAgentConfig(cfg ?? {}, agentId) : undefined;
+  const agentLocalFirst = agentEntry?.localFirst;
+  if (!defaults && !agentLocalFirst) {
+    return undefined;
+  }
+  return {
+    ...defaults,
+    ...agentLocalFirst,
+    rules: agentLocalFirst?.rules ?? defaults?.rules,
+  };
 }
 
 export function resolveAgentExplicitModelPrimary(

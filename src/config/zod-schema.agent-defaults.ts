@@ -238,6 +238,33 @@ export const AgentDefaultsSchema = z
       })
       .strict()
       .optional(),
+    localFirst: z
+      .object({
+        enabled: z.boolean().optional(),
+        strategy: z.union([z.literal("hybrid"), z.literal("model_only")]).optional(),
+        capabilityPrompt: z.string().optional(),
+        routerModel: z.string().optional(),
+        executorModel: z.string().optional(),
+        fallbackModel: z.string().optional(),
+        model: z.string().optional(),
+        cloudModel: z.string().optional(),
+        timeoutSeconds: z.number().int().min(1).optional(),
+        maxInputChars: z.number().int().positive().optional(),
+        maxCandidateSkills: z.number().int().positive().optional(),
+        rules: z
+          .array(
+            z
+              .object({
+                skill: z.string(),
+                match: z.array(z.string()),
+                description: z.string().optional(),
+              })
+              .strict(),
+          )
+          .optional(),
+      })
+      .strict()
+      .optional(),
     sandbox: AgentSandboxSchema,
   })
   .strict()

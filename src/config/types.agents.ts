@@ -103,6 +103,8 @@ export type AgentConfig = {
     /** Optional per-agent execution contract override. */
     executionContract?: EmbeddedPiExecutionContract;
   };
+  /** Optional per-agent local-first routing overrides. */
+  localFirst?: AgentDefaultsConfig["localFirst"];
   /** Optional per-agent sandbox overrides. */
   sandbox?: AgentSandboxConfig;
   /** Optional per-agent stream params (e.g. cacheRetention, temperature). */

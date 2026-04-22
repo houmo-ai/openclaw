@@ -27,6 +27,38 @@ export type AgentModelListConfig = {
   fallbacks?: string[];
 };
 
+export type LocalFirstRuleConfig = {
+  skill: string;
+  match: string[];
+  description?: string;
+};
+
+export type LocalFirstConfig = {
+  enabled?: boolean;
+  /** Routing strategy: hard-gated hybrid (default) or model-only classification. */
+  strategy?: "hybrid" | "model_only";
+  /** Stable capability prompt describing what the local executor can handle. */
+  capabilityPrompt?: string;
+  /** Model used for the lightweight router turn. */
+  routerModel?: string;
+  /** Model used to execute local-first requests. */
+  executorModel?: string;
+  /** Cloud/local fallback model used when local execution should be retried elsewhere. */
+  fallbackModel?: string;
+  /** Backward-compatible alias for executorModel. */
+  model?: string;
+  /** Backward-compatible alias for fallbackModel. */
+  cloudModel?: string;
+  /** Router timeout in seconds (default: 12). */
+  timeoutSeconds?: number;
+  /** Skip local-first when the normalized user request exceeds this size (default: 1200). */
+  maxInputChars?: number;
+  /** Max candidate skills to present to the router (default: 3). */
+  maxCandidateSkills?: number;
+  /** Keyword-based hard-gate rules for local-first candidates. */
+  rules?: LocalFirstRuleConfig[];
+};
+
 export type AgentContextPruningConfig = {
   mode?: "off" | "cache-ttl";
   /** TTL to consider cache expired (duration string, default unit: minutes). */
@@ -358,6 +390,8 @@ export type AgentDefaultsConfig = {
     model?: AgentModelConfig;
     /** Default thinking level for spawned sub-agents (e.g. "off", "low", "medium", "high"). */
     thinking?: string;
+    /** Context profile for spawned sub-agents. */
+    contextProfile?: "default" | "ultra_light";
     /** Default run timeout in seconds for spawned sub-agents (0 = no timeout). */
     runTimeoutSeconds?: number;
     /** Gateway timeout in ms for sub-agent announce delivery calls (default: 90000). */
@@ -365,6 +399,8 @@ export type AgentDefaultsConfig = {
     /** Require explicit agentId in sessions_spawn (no default same-as-caller). Default: false. */
     requireAgentId?: boolean;
   };
+  /** Code-gated local-first routing and execution. */
+  localFirst?: LocalFirstConfig;
   /** Optional sandbox settings for non-main sessions. */
   sandbox?: AgentSandboxConfig;
 };

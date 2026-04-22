@@ -10,6 +10,7 @@ import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR, ensureAgentWorkspace } from "../../agents/workspace.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, loadConfig } from "../../config/config.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { defaultRuntime } from "../../runtime.js";
 import { normalizeOptionalString } from "../../shared/string-coerce.js";
 import { normalizeStringEntries } from "../../shared/string-normalization.js";
@@ -33,9 +34,15 @@ import {
 import { handleInlineActions } from "./get-reply-inline-actions.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import {
+  resolveCloudFallbackModel,
+  resolveLocalFirstRoute,
+  shouldFallbackToCloudReply,
+} from "./local-first-router.js";
 import { emitPreAgentMessageHooks } from "./message-preprocess-hooks.js";
 import { createFastTestModelSelectionState } from "./model-selection.js";
 import { initSessionState } from "./session.js";
+import { buildSharedCommandBody } from "./shared-command-body.js";
 import { resolveStoredModelOverride } from "./stored-model-override.js";
 import { createTypingController } from "./typing.js";
 
@@ -71,6 +78,8 @@ function loadOriginRouting() {
   originRoutingPromise ??= import("./origin-routing.js");
   return originRoutingPromise;
 }
+
+const log = createSubsystemLogger("reply/local-first");
 
 function mergeSkillFilters(channelFilter?: string[], agentFilter?: string[]): string[] | undefined {
   const normalize = (list?: string[]) => {
@@ -171,12 +180,12 @@ export async function getReplyFromConfig(
     sessionKey: agentSessionKey,
     config: cfg,
   });
-  const mergedSkillFilter = mergeSkillFilters(
+  let activeSkillFilter = mergeSkillFilters(
     opts?.skillFilter,
     resolveAgentSkillsFilter(cfg, agentId),
   );
-  const resolvedOpts =
-    mergedSkillFilter !== undefined ? { ...opts, skillFilter: mergedSkillFilter } : opts;
+  let resolvedOpts =
+    activeSkillFilter !== undefined ? { ...opts, skillFilter: activeSkillFilter } : opts;
   const agentCfg = cfg.agents?.defaults;
   const sessionCfg = cfg.session;
   const { defaultProvider, defaultModel, aliasIndex } = resolveDefaultModel({
@@ -443,7 +452,7 @@ export async function getReplyFromConfig(
     hasResolvedHeartbeatModelOverride,
     typing,
     opts: resolvedOpts,
-    skillFilter: mergedSkillFilter,
+    skillFilter: activeSkillFilter,
   });
   if (directiveResult.kind === "reply") {
     return directiveResult.reply;
@@ -540,7 +549,7 @@ export async function getReplyFromConfig(
     contextTokens,
     directiveAck,
     abortedLastRun,
-    skillFilter: mergedSkillFilter,
+    skillFilter: activeSkillFilter,
   });
   if (inlineActionResult.kind === "reply") {
     await maybeEmitMissingResetHooks();
@@ -587,6 +596,126 @@ export async function getReplyFromConfig(
       sessionKey,
       workspaceDir,
     });
+  }
+
+  const sharedRouterBody = await buildSharedCommandBody({
+    cfg,
+    ctx,
+    sessionCtx,
+    abortedLastRun,
+    sessionEntry,
+    sessionStore,
+    sessionKey,
+    storePath,
+    abortKey: command.abortKey,
+    isNewSession,
+    provider,
+    model,
+    resolvedThinkLevel,
+  });
+
+  const localFirstRoute = await resolveLocalFirstRoute({
+    cfg,
+    agentId,
+    agentDir,
+    workspaceDir,
+    defaultProvider,
+    aliasIndex,
+    body: sessionCtx.BodyForAgent?.trim() ?? sessionCtx.BodyStripped?.trim() ?? cleanedBody.trim(),
+    opts: {
+      isHeartbeat: resolvedOpts?.isHeartbeat,
+      images: resolvedOpts?.images,
+      skillFilter: activeSkillFilter,
+      fullContext: sharedRouterBody.commandBody,
+    },
+  });
+
+  if (localFirstRoute.kind === "local") {
+    log.info(
+      `[local-first] execute=local agent=${agentId} skills=${localFirstRoute.skillFilter?.join(",") || "(all allowed)"} provider=${localFirstRoute.provider} model=${localFirstRoute.model}`,
+    );
+    activeSkillFilter = localFirstRoute.skillFilter;
+    resolvedOpts =
+      activeSkillFilter !== undefined
+        ? { ...resolvedOpts, skillFilter: activeSkillFilter }
+        : resolvedOpts;
+    const localAttemptOpts = resolvedOpts
+      ? {
+          ...resolvedOpts,
+          onPartialReply: undefined,
+          onReasoningStream: undefined,
+          onReasoningEnd: undefined,
+          onAssistantMessageStart: undefined,
+          onBlockReply: undefined,
+          onToolResult: undefined,
+          onToolStart: undefined,
+        }
+      : undefined;
+    const localReply = await runPreparedReply({
+      ctx,
+      sessionCtx,
+      cfg,
+      agentId,
+      agentDir,
+      agentCfg,
+      sessionCfg,
+      commandAuthorized,
+      command,
+      commandSource,
+      allowTextCommands,
+      directives,
+      defaultActivation,
+      resolvedThinkLevel,
+      resolvedVerboseLevel,
+      resolvedReasoningLevel,
+      resolvedElevatedLevel,
+      execOverrides,
+      elevatedEnabled,
+      elevatedAllowed,
+      blockStreamingEnabled,
+      blockReplyChunking,
+      resolvedBlockStreamingBreak,
+      modelState,
+      provider: localFirstRoute.provider,
+      model: localFirstRoute.model,
+      perMessageQueueMode,
+      perMessageQueueOptions,
+      typing,
+      opts: localAttemptOpts,
+      defaultProvider,
+      defaultModel,
+      timeoutMs,
+      isNewSession,
+      resetTriggered,
+      systemSent,
+      sessionEntry,
+      sessionStore,
+      sessionKey,
+      sessionId,
+      storePath,
+      workspaceDir,
+      abortedLastRun,
+    });
+    if (!shouldFallbackToCloudReply(localReply)) {
+      log.info(
+        `[local-first] complete=local agent=${agentId} provider=${localFirstRoute.provider} model=${localFirstRoute.model}`,
+      );
+      return localReply;
+    }
+    log.warn(
+      `[local-first] fallback=cloud agent=${agentId} reason=empty_or_error_local_reply previousProvider=${localFirstRoute.provider} previousModel=${localFirstRoute.model}`,
+    );
+    const cloudFallbackModel = resolveCloudFallbackModel({
+      cfg,
+      agentId,
+      defaultProvider,
+      aliasIndex,
+    });
+    if (cloudFallbackModel) {
+      provider = cloudFallbackModel.provider;
+      model = cloudFallbackModel.model;
+      log.info(`[local-first] fallback-model agent=${agentId} provider=${provider} model=${model}`);
+    }
   }
 
   return runPreparedReply({
